@@ -16,7 +16,6 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -32,75 +31,70 @@ import kotlin.math.*
 
 class MainActivity : AppCompatActivity() {
     private lateinit var previewView: PreviewView
-    private lateinit var overlay: StringOverlay
+    private lateinit var overlay: PianoOverlay
     private val cameraExecutor = Executors.newSingleThreadExecutor()
     private var handLandmarker: HandLandmarker? = null
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        if (it) startCamera() else overlay.setMessage("Camera permission is required for air gestures")
+        if (it) startCamera() else overlay.setStatus("Camera permission is required")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.rgb(5, 9, 20)
-        window.navigationBarColor = Color.rgb(5, 9, 20)
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(5, 9, 20)) }
+        window.statusBarColor = Color.rgb(5, 8, 18)
+        window.navigationBarColor = Color.rgb(5, 8, 18)
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(5, 8, 18)) }
         previewView = PreviewView(this).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         }
         root.addView(previewView, FrameLayout.LayoutParams(-1, -1))
-        overlay = StringOverlay(this)
+        overlay = PianoOverlay(this)
         root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
 
         val top = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(22, 22, 22, 12)
+            setPadding(22, 18, 22, 12)
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(0xDD050914.toInt(), 0x00050914))
+                intArrayOf(0xD9050812.toInt(), 0x00050812))
         }
         top.addView(TextView(this).apply {
-            text = "AIR PIANO  X"; textSize = 24f
-            setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
+            text = "AIR PIANO  X"; textSize = 23f; setTextColor(Color.WHITE)
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            letterSpacing = 0.08f
         })
         top.addView(TextView(this).apply {
-            text = "FREEFORM AIR-STRING INSTRUMENT"; textSize = 10f
-            letterSpacing = 0.18f; setTextColor(Color.rgb(50, 223, 255))
+            text = "PINCH • PLUCK • PLAY"; textSize = 10f; letterSpacing = 0.22f
+            setTextColor(Color.rgb(62, 226, 255))
         })
-        root.addView(top, FrameLayout.LayoutParams(-1, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        root.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
-        val controls = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
-            setPadding(14, 10, 14, 26); setBackgroundColor(0xCC050914.toInt())
+        val bottom = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            setPadding(12, 8, 12, 18)
+            setBackgroundColor(0xB8050812.toInt())
         }
-        controls.addView(control("CLEAR STRINGS") { overlay.clearStrings() })
-        controls.addView(control("CAMERA") {
-            previewView.visibility = if (previewView.visibility == View.VISIBLE) View.INVISIBLE else View.VISIBLE
+        bottom.addView(TextView(this).apply {
+            text = "PINCH THUMB + INDEX  •  MOVE ACROSS A STRING"
+            textSize = 10f; letterSpacing = 0.06f; setTextColor(Color.WHITE)
         })
-        root.addView(controls, FrameLayout.LayoutParams(-1, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        root.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         setContentView(root)
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startCamera()
         else permission.launch(Manifest.permission.CAMERA)
     }
 
-    private fun control(label: String, action: () -> Unit) = TextView(this).apply {
-        text = label; textSize = 10f; setTextColor(Color.rgb(50, 223, 255))
-        setPadding(18, 14, 18, 14); setOnClickListener { action() }
-    }
-
     private fun startCamera() {
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
-            val provider = future.get()
             try {
+                val provider = future.get()
                 val options = HandLandmarker.HandLandmarkerOptions.builder()
                     .setBaseOptions(BaseOptions.builder().setModelAssetPath("hand_landmarker.task").build())
-                    .setRunningMode(RunningMode.VIDEO)
-                    .setNumHands(2)
-                    .setMinHandDetectionConfidence(0.55f)
-                    .setMinHandPresenceConfidence(0.5f)
-                    .setMinTrackingConfidence(0.5f)
-                    .build()
+                    .setRunningMode(RunningMode.VIDEO).setNumHands(2)
+                    .setMinHandDetectionConfidence(0.58f)
+                    .setMinHandPresenceConfidence(0.55f)
+                    .setMinTrackingConfidence(0.55f).build()
                 handLandmarker = HandLandmarker.createFromOptions(this, options)
                 val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
                 val analysis = ImageAnalysis.Builder()
@@ -119,166 +113,182 @@ class MainActivity : AppCompatActivity() {
                         if (bitmap !== raw) bitmap.recycle()
                         if (!raw.isRecycled) raw.recycle()
                     } catch (_: Exception) {
-                        runOnUiThread { overlay.setMessage("Tracking frame unavailable — adjust lighting") }
+                        runOnUiThread { overlay.setStatus("Tracking paused — check lighting") }
                     } finally { image.close() }
                 }
                 provider.unbindAll()
-                provider.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, preview, analysis)
-                overlay.setMessage("Show both hands • pinch + move to draw")
+                provider.bindToLifecycle(this, androidx.camera.core.CameraSelector.DEFAULT_FRONT_CAMERA, preview, analysis)
+                overlay.setStatus("Show your hands in front of the camera")
             } catch (e: Exception) {
-                overlay.setMessage("Camera / tracker error: ${e.message ?: "unknown"}")
+                overlay.setStatus("Camera / tracker error: ${e.message ?: "unknown"}")
             }
         }, ContextCompat.getMainExecutor(this))
     }
 
     override fun onDestroy() {
-        super.onDestroy()
         cameraExecutor.shutdown()
         handLandmarker?.close()
+        super.onDestroy()
     }
 }
 
-private data class AirString(val points: MutableList<PointF>, val color: Int, var lastPluck: Long = 0L) {
-    fun length(): Float {
-        var total = 0f
-        for (i in 1 until points.size) total += hypot(points[i].x-points[i-1].x, points[i].y-points[i-1].y)
-        return total
-    }
-}
+private data class HandPoint(val x: Float, val y: Float, val pinched: Boolean)
+private data class Pulse(val stringIndex: Int, val time: Long, val x: Float)
 
-private class StringOverlay(context: android.content.Context) : View(context) {
-    private val audioExecutor = Executors.newCachedThreadPool()
-    private val strings = mutableListOf<AirString>()
-    private val drawingByHand = mutableMapOf<Int, AirString>()
-    private val previousTips = mutableMapOf<Int, PointF>()
-    private var message = "Starting hand tracking…"
-    private val palette = intArrayOf(
-        Color.rgb(50,223,255), Color.rgb(164,120,255),
-        Color.rgb(255,105,190), Color.rgb(105,255,190)
+private class PianoOverlay(context: android.content.Context) : View(context) {
+    private val audioExecutor = Executors.newSingleThreadExecutor()
+    private val previous = mutableMapOf<Int, HandPoint>()
+    private val lastPlayed = LongArray(8)
+    private val pulses = mutableListOf<Pulse>()
+    private var status = "INITIALIZING HAND TRACKING"
+    private val notes = arrayOf("C4", "D4", "E4", "F4", "G4", "A4", "B4", "C5")
+    private val frequencies = doubleArrayOf(261.63, 293.66, 329.63, 349.23, 392.00, 440.00, 493.88, 523.25)
+    private val colors = intArrayOf(
+        Color.rgb(50, 220, 255), Color.rgb(87, 174, 255),
+        Color.rgb(135, 132, 255), Color.rgb(190, 116, 255),
+        Color.rgb(239, 105, 220), Color.rgb(255, 125, 174),
+        Color.rgb(255, 169, 112), Color.rgb(255, 220, 115)
     )
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    fun setMessage(value: String) { message = value; postInvalidate() }
-    fun clearStrings() {
-        strings.clear(); drawingByHand.clear(); previousTips.clear(); invalidate()
-    }
+    fun setStatus(value: String) { status = value; postInvalidate() }
 
     fun updateHands(result: HandLandmarkerResult) {
         val now = SystemClock.elapsedRealtime()
-        val visibleHands = result.landmarks().indices.toSet()
-        drawingByHand.keys.toList().filter { it !in visibleHands }.forEach { drawingByHand.remove(it) }
-        previousTips.keys.toList().filter { it !in visibleHands }.forEach { previousTips.remove(it) }
-
-        result.landmarks().forEachIndexed { hand, landmarks ->
-            if (landmarks.size < 21) return@forEachIndexed
-            val thumb = PointF(landmarks[4].x(), landmarks[4].y())
-            val index = PointF(landmarks[8].x(), landmarks[8].y())
-            val pinch = hypot(thumb.x-index.x, thumb.y-index.y) < 0.065f
-
-            if (pinch) {
-                val active = drawingByHand[hand]
-                if (active == null) {
-                    val line = AirString(mutableListOf(PointF(index.x,index.y)), palette[strings.size % palette.size])
-                    strings.add(line)
-                    drawingByHand[hand] = line
-                } else {
-                    val last = active.points.last()
-                    if (distance(last,index) > 0.0025f) active.points.add(PointF(index.x,index.y))
-                }
-            } else {
-                drawingByHand.remove(hand)
-            }
-
-            val old = previousTips[hand]
-            if (old != null) {
-                strings.forEach { line ->
-                    if (now-line.lastPluck > 180 && crossesPolyline(old,index,line.points)) {
-                        line.lastPluck = now
-                        playPitch(line.length())
+        val seen = mutableSetOf<Int>()
+        result.landmarks().forEachIndexed { hand, points ->
+            if (points.size < 21) return@forEachIndexed
+            seen.add(hand)
+            val thumb = points[4]
+            val tip = points[8]
+            val x = tip.x().coerceIn(0f, 1f)
+            val y = tip.y().coerceIn(0f, 1f)
+            val pinch = hypot(thumb.x() - tip.x(), thumb.y() - tip.y()) < 0.075f
+            val current = HandPoint(x, y, pinch)
+            val old = previous[hand]
+            if (old != null && pinch && old.pinched && x in 0.08f..0.92f) {
+                for (i in 0 until 8) {
+                    val lineY = lineY(i)
+                    val crossed = (old.y < lineY && y >= lineY) || (old.y > lineY && y <= lineY)
+                    if (crossed && now - lastPlayed[i] > 170L) {
+                        lastPlayed[i] = now
+                        pulses.add(Pulse(i, now, x))
+                        val speed = abs(y - old.y).coerceIn(0.025f, 0.20f)
+                        val pitch = frequencies[i] * (1.0 + speed.toDouble() * 0.08)
+                        audioExecutor.execute { PianoAudio.play(pitch) }
                     }
                 }
             }
-            previousTips[hand] = PointF(index.x,index.y)
+            previous[hand] = current
         }
-        message = "TRACKING ${result.landmarks().size}/2 HANDS  •  ${strings.size} STRINGS"
+        previous.keys.toList().filter { it !in seen }.forEach { previous.remove(it) }
+        status = "LIVE TRACKING  •  ${seen.size}/2 HANDS"
         postInvalidate()
     }
 
-    private fun distance(a: PointF,b: PointF) = hypot(a.x-b.x,a.y-b.y)
-    private fun crossesPolyline(a: PointF,b: PointF,points: List<PointF>): Boolean {
-        for (i in 1 until points.size) {
-            val p=points[i-1]; val q=points[i]
-            if (segmentsIntersect(a,b,p,q) || pointSegmentDistance(b,p,q)<0.012f) return true
-        }
-        return false
-    }
-    private fun orient(a:PointF,b:PointF,c:PointF)=(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x)
-    private fun segmentsIntersect(a:PointF,b:PointF,c:PointF,d:PointF):Boolean {
-        val o1=orient(a,b,c); val o2=orient(a,b,d); val o3=orient(c,d,a); val o4=orient(c,d,b)
-        return o1*o2<=0f && o3*o4<=0f
-    }
-    private fun pointSegmentDistance(p:PointF,a:PointF,b:PointF):Float {
-        val dx=b.x-a.x; val dy=b.y-a.y; val den=dx*dx+dy*dy
-        if (den<1e-8f) return distance(p,a)
-        val t=(((p.x-a.x)*dx+(p.y-a.y)*dy)/den).coerceIn(0f,1f)
-        return distance(p,PointF(a.x+t*dx,a.y+t*dy))
-    }
-    private fun playPitch(length:Float) {
-        val normalized=(length*1.8f).coerceIn(0.08f,1f)
-        val frequency=880.0*2.0.pow(-normalized.toDouble()*2.0)
-        audioExecutor.execute { PianoAudio.play(frequency) }
-    }
+    private fun lineY(index: Int): Float = 0.31f + index * 0.052f
 
-    override fun onDraw(canvas:Canvas) {
+    override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val sx=width.toFloat(); val sy=height.toFloat()
-        strings.forEach { line ->
-            if (line.points.size<2) return@forEach
-            val path=Path()
-            line.points.forEachIndexed { i,p ->
-                val x=p.x*sx; val y=p.y*sy
-                if (i==0) path.moveTo(x,y) else path.lineTo(x,y)
-            }
-            paint.color=line.color; paint.strokeCap=Paint.Cap.ROUND; paint.strokeJoin=Paint.Join.ROUND
-            paint.style=Paint.Style.STROKE; paint.strokeWidth=16f; paint.alpha=28; canvas.drawPath(path,paint)
-            paint.strokeWidth=6f; paint.alpha=90; canvas.drawPath(path,paint)
-            paint.strokeWidth=2.5f; paint.alpha=255; canvas.drawPath(path,paint)
-            paint.style=Paint.Style.FILL
-            val first=line.points.first(); val last=line.points.last()
-            canvas.drawCircle(first.x*sx,first.y*sy,4f,paint); canvas.drawCircle(last.x*sx,last.y*sy,4f,paint)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val now = SystemClock.elapsedRealtime()
+        pulses.removeAll { now - it.time > 480L }
+
+        // Fixed eight-string playing field, matching the reference layout.
+        for (i in 0 until 8) {
+            val y = lineY(i) * h
+            val c = colors[i]
+            paint.style = Paint.Style.STROKE
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.color = c
+            paint.alpha = 22
+            paint.strokeWidth = 22f
+            canvas.drawLine(w * 0.13f, y, w * 0.91f, y, paint)
+            paint.alpha = 70
+            paint.strokeWidth = 8f
+            canvas.drawLine(w * 0.13f, y, w * 0.91f, y, paint)
+            paint.alpha = 235
+            paint.strokeWidth = 2.2f
+            canvas.drawLine(w * 0.13f, y, w * 0.91f, y, paint)
+            paint.style = Paint.Style.FILL
+            paint.alpha = 255
+            canvas.drawCircle(w * 0.13f, y, 3.5f, paint)
+            canvas.drawCircle(w * 0.91f, y, 3.5f, paint)
+            paint.color = Color.WHITE
+            paint.alpha = 225
+            paint.textSize = 12f
+            paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            canvas.drawText(notes[i], w * 0.035f, y + 4f, paint)
         }
-        paint.style=Paint.Style.FILL; paint.color=Color.WHITE; paint.textSize=28f; paint.typeface=Typeface.DEFAULT_BOLD
-        canvas.drawText("AIR PIANO X",22f,42f,paint)
-        paint.textSize=13f; paint.typeface=Typeface.DEFAULT; paint.color=Color.rgb(50,223,255)
-        canvas.drawText(message,22f,66f,paint)
-        paint.color=Color.WHITE; paint.alpha=180
-        canvas.drawText("PINCH + MOVE TO DRAW  •  SWIPE ACROSS A STRING TO PLAY",22f,height-92f,paint)
+
+        // Pluck ripples.
+        pulses.forEach { pulse ->
+            val age = (now - pulse.time).toFloat() / 480f
+            val radius = 8f + age * 48f
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 2.5f * (1f - age)
+            paint.color = colors[pulse.stringIndex]
+            paint.alpha = (255 * (1f - age)).toInt()
+            canvas.drawCircle(pulse.x * w, lineY(pulse.stringIndex) * h, radius, paint)
+        }
+
+        // Hand fingertip markers.
+        previous.values.forEachIndexed { index, p ->
+            paint.style = Paint.Style.FILL
+            paint.color = if (p.pinched) Color.WHITE else Color.rgb(65, 225, 255)
+            paint.alpha = 235
+            canvas.drawCircle(p.x * w, p.y * h, if (p.pinched) 8f else 5f, paint)
+            if (p.pinched) {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 2f
+                paint.color = Color.WHITE
+                canvas.drawCircle(p.x * w, p.y * h, 16f, paint)
+            }
+        }
+
+        paint.style = Paint.Style.FILL
+        paint.color = Color.WHITE
+        paint.alpha = 235
+        paint.textSize = 11f
+        paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        canvas.drawText(status, 22f, h - 66f, paint)
+        paint.color = Color.rgb(65, 225, 255)
+        paint.alpha = 200
+        paint.textSize = 9f
+        canvas.drawText("8 AIR STRINGS  /  PINCH AND STRUM", 22f, h - 49f, paint)
+        postInvalidateDelayed(32L)
     }
 }
 
 private object PianoAudio {
-    fun play(frequency:Double) {
-        val rate=44100; val count=(rate*0.32).toInt(); val samples=ShortArray(count)
+    fun play(frequency: Double) {
+        val rate = 44100
+        val count = (rate * 0.42).toInt()
+        val samples = ShortArray(count)
         for (i in samples.indices) {
-            val t=i.toDouble()/rate
-            val envelope=exp(-t*8.0)*(1.0-exp(-t*90.0))
-            val wave=sin(2.0*Math.PI*frequency*t)+0.22*sin(4.0*Math.PI*frequency*t)
-            samples[i]=(wave*envelope*10000.0).toInt().coerceIn(-32768,32767).toShort()
+            val t = i.toDouble() / rate
+            val envelope = exp(-t * 6.5) * (1.0 - exp(-t * 85.0))
+            val wave = sin(2.0 * Math.PI * frequency * t) +
+                0.28 * sin(4.0 * Math.PI * frequency * t) +
+                0.10 * sin(6.0 * Math.PI * frequency * t)
+            samples[i] = (wave * envelope * 10500.0).toInt().coerceIn(-32768, 32767).toShort()
         }
         try {
-            val track=AudioTrack.Builder()
+            val track = AudioTrack.Builder()
                 .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
                 .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-                .setBufferSizeInBytes(samples.size*2).setTransferMode(AudioTrack.MODE_STATIC).build()
-            track.write(samples,0,samples.size)
+                .setBufferSizeInBytes(samples.size * 2)
+                .setTransferMode(AudioTrack.MODE_STATIC).build()
+            track.write(samples, 0, samples.size)
             track.setNotificationMarkerPosition(samples.size)
-            track.setPlaybackPositionUpdateListener(object:AudioTrack.OnPlaybackPositionUpdateListener {
-                override fun onMarkerReached(t:AudioTrack) { t.release() }
-                override fun onPeriodicNotification(t:AudioTrack) {}
+            track.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
+                override fun onMarkerReached(t: AudioTrack) { t.release() }
+                override fun onPeriodicNotification(t: AudioTrack) {}
             })
             track.play()
-        } catch (_:Exception) { }
+        } catch (_: Exception) { }
     }
 }
