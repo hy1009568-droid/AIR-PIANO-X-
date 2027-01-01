@@ -63,7 +63,7 @@ class MainActivity : AppCompatActivity() {
             letterSpacing = 0.08f
         })
         top.addView(TextView(this).apply {
-            text = "PINCH • PLUCK • PLAY"; textSize = 10f; letterSpacing = 0.22f
+            text = "DRAW • TOUCH • PLAY"; textSize = 10f; letterSpacing = 0.22f
             setTextColor(Color.rgb(62, 226, 255))
         })
         root.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
@@ -74,8 +74,8 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(0xB8050812.toInt())
         }
         bottom.addView(TextView(this).apply {
-            text = "PINCH THUMB + INDEX  •  MOVE ACROSS A STRING"
-            textSize = 10f; letterSpacing = 0.06f; setTextColor(Color.WHITE)
+            text = "PINCH + DRAG TO DRAW  •  TOUCH A LINE TO PLAY"
+            textSize = 10f; letterSpacing = 0.04f; setTextColor(Color.WHITE)
         })
         root.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         setContentView(root)
@@ -118,7 +118,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 provider.unbindAll()
                 provider.bindToLifecycle(this, androidx.camera.core.CameraSelector.DEFAULT_FRONT_CAMERA, preview, analysis)
-                overlay.setStatus("Show your hands in front of the camera")
+                overlay.setStatus("Show both hands and pinch thumb + index")
             } catch (e: Exception) {
                 overlay.setStatus("Camera / tracker error: ${e.message ?: "unknown"}")
             }
@@ -132,131 +132,171 @@ class MainActivity : AppCompatActivity() {
     }
 }
 
-private data class HandPoint(val x: Float, val y: Float, val pinched: Boolean)
-private data class Pulse(val stringIndex: Int, val time: Long, val x: Float)
+private data class Point2(val x: Float, val y: Float)
+private data class HandState(
+    var pinching: Boolean = false,
+    var anchor: Point2? = null,
+    var tip: Point2? = null,
+    var lastTouch: Long = 0L
+)
+private data class AirString(
+    val a: Point2, val b: Point2, val color: Int, val frequency: Double,
+    val label: String, val owner: Int, var lastPlayed: Long = 0L
+)
+private data class Spark(val x: Float, val y: Float, val color: Int, val time: Long)
 
 private class PianoOverlay(context: android.content.Context) : View(context) {
     private val audioExecutor = Executors.newSingleThreadExecutor()
-    private val previous = mutableMapOf<Int, HandPoint>()
-    private val lastPlayed = LongArray(8)
-    private val pulses = mutableListOf<Pulse>()
+    private val hands = mutableMapOf<Int, HandState>()
+    private val strings = mutableListOf<AirString>()
+    private val sparks = mutableListOf<Spark>()
     private var status = "INITIALIZING HAND TRACKING"
-    private val notes = arrayOf("C4", "D4", "E4", "F4", "G4", "A4", "B4", "C5")
-    private val frequencies = doubleArrayOf(261.63, 293.66, 329.63, 349.23, 392.00, 440.00, 493.88, 523.25)
-    private val colors = intArrayOf(
-        Color.rgb(50, 220, 255), Color.rgb(87, 174, 255),
-        Color.rgb(135, 132, 255), Color.rgb(190, 116, 255),
-        Color.rgb(239, 105, 220), Color.rgb(255, 125, 174),
-        Color.rgb(255, 169, 112), Color.rgb(255, 220, 115)
+    private val palette = intArrayOf(
+        Color.rgb(91, 235, 255), Color.rgb(116, 190, 255),
+        Color.rgb(166, 151, 255), Color.rgb(218, 137, 255),
+        Color.rgb(255, 132, 205), Color.rgb(255, 171, 125),
+        Color.rgb(255, 220, 125), Color.rgb(145, 255, 207)
     )
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     fun setStatus(value: String) { status = value; postInvalidate() }
 
+    private fun midpoint(a: Point2, b: Point2) = Point2((a.x + b.x) / 2f, (a.y + b.y) / 2f)
+    private fun distance(a: Point2, b: Point2) = hypot(a.x - b.x, a.y - b.y)
+
     fun updateHands(result: HandLandmarkerResult) {
         val now = SystemClock.elapsedRealtime()
         val seen = mutableSetOf<Int>()
-        result.landmarks().forEachIndexed { hand, points ->
-            if (points.size < 21) return@forEachIndexed
+        result.landmarks().forEachIndexed { hand, landmarks ->
+            if (landmarks.size < 21) return@forEachIndexed
             seen.add(hand)
-            val thumb = points[4]
-            val tip = points[8]
-            val x = tip.x().coerceIn(0f, 1f)
-            val y = tip.y().coerceIn(0f, 1f)
-            val pinch = hypot(thumb.x() - tip.x(), thumb.y() - tip.y()) < 0.075f
-            val current = HandPoint(x, y, pinch)
-            val old = previous[hand]
-            if (old != null && pinch && old.pinched && x in 0.08f..0.92f) {
-                for (i in 0 until 8) {
-                    val lineY = lineY(i)
-                    val crossed = (old.y < lineY && y >= lineY) || (old.y > lineY && y <= lineY)
-                    if (crossed && now - lastPlayed[i] > 170L) {
-                        lastPlayed[i] = now
-                        pulses.add(Pulse(i, now, x))
-                        val speed = abs(y - old.y).coerceIn(0.025f, 0.20f)
-                        val pitch = frequencies[i] * (1.0 + speed.toDouble() * 0.08)
-                        audioExecutor.execute { PianoAudio.play(pitch) }
+            val thumb = Point2(landmarks[4].x(), landmarks[4].y())
+            val index = Point2(landmarks[8].x(), landmarks[8].y())
+            val center = midpoint(thumb, index)
+            val pinch = distance(thumb, index) < 0.065f
+            val state = hands.getOrPut(hand) { HandState() }
+            state.tip = index
+
+            if (pinch && !state.pinching) {
+                state.anchor = center
+                state.pinching = true
+            } else if (pinch && state.pinching) {
+                // Keep the first point fixed while the pinched fingers draw through the air.
+            } else if (!pinch && state.pinching) {
+                val start = state.anchor
+                if (start != null && distance(start, center) > 0.075f) {
+                    val length = distance(start, center)
+                    val midi = (48 + ((length.coerceIn(0.075f, 0.78f) - 0.075f) / 0.705f * 36f)).roundToInt()
+                    val frequency = 440.0 * 2.0.pow((midi - 69) / 12.0)
+                    val note = noteName(midi)
+                    val color = palette[(strings.size + hand * 3) % palette.size]
+                    strings.add(AirString(start, center, color, frequency, note, hand))
+                    if (strings.size > 24) strings.removeAt(0)
+                }
+                state.pinching = false
+                state.anchor = null
+            }
+
+            // A relaxed index fingertip touching a saved string plucks it.
+            if (!pinch) {
+                strings.forEach { line ->
+                    val d = pointToSegmentDistance(index, line.a, line.b)
+                    if (d < 0.028f && now - line.lastPlayed > 240L && now - state.lastTouch > 150L) {
+                        line.lastPlayed = now
+                        state.lastTouch = now
+                        sparks.add(Spark(index.x, index.y, line.color, now))
+                        audioExecutor.execute { PianoAudio.play(line.frequency) }
                     }
                 }
             }
-            previous[hand] = current
         }
-        previous.keys.toList().filter { it !in seen }.forEach { previous.remove(it) }
-        status = "LIVE TRACKING  •  ${seen.size}/2 HANDS"
+        hands.keys.toList().filter { it !in seen }.forEach { hands.remove(it) }
+        status = "LIVE TRACKING  •  ${seen.size}/2 HANDS  •  ${strings.size} STRINGS"
         postInvalidate()
     }
 
-    private fun lineY(index: Int): Float = 0.31f + index * 0.052f
+    private fun noteName(midi: Int): String {
+        val names = arrayOf("C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B")
+        return names[Math.floorMod(midi, 12)] + (midi / 12 - 1)
+    }
+
+    private fun pointToSegmentDistance(p: Point2, a: Point2, b: Point2): Float {
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val denom = dx * dx + dy * dy
+        if (denom < 0.000001f) return distance(p, a)
+        val t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / denom).coerceIn(0f, 1f)
+        return distance(p, Point2(a.x + t * dx, a.y + t * dy))
+    }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val w = width.toFloat()
         val h = height.toFloat()
         val now = SystemClock.elapsedRealtime()
-        pulses.removeAll { now - it.time > 480L }
+        sparks.removeAll { now - it.time > 420L }
 
-        // Fixed eight-string playing field, matching the reference layout.
-        for (i in 0 until 8) {
-            val y = lineY(i) * h
-            val c = colors[i]
+        // Saved strings are free-positioned and keep the length selected by the drawing gesture.
+        strings.forEach { line ->
+            val ax = line.a.x * w; val ay = line.a.y * h
+            val bx = line.b.x * w; val by = line.b.y * h
             paint.style = Paint.Style.STROKE
             paint.strokeCap = Paint.Cap.ROUND
-            paint.color = c
-            paint.alpha = 22
-            paint.strokeWidth = 22f
-            canvas.drawLine(w * 0.13f, y, w * 0.91f, y, paint)
-            paint.alpha = 70
-            paint.strokeWidth = 8f
-            canvas.drawLine(w * 0.13f, y, w * 0.91f, y, paint)
-            paint.alpha = 235
-            paint.strokeWidth = 2.2f
-            canvas.drawLine(w * 0.13f, y, w * 0.91f, y, paint)
+            paint.color = line.color
+            paint.alpha = 24; paint.strokeWidth = 20f
+            canvas.drawLine(ax, ay, bx, by, paint)
+            paint.alpha = 90; paint.strokeWidth = 7f
+            canvas.drawLine(ax, ay, bx, by, paint)
+            paint.alpha = 245; paint.strokeWidth = 2.2f
+            canvas.drawLine(ax, ay, bx, by, paint)
             paint.style = Paint.Style.FILL
             paint.alpha = 255
-            canvas.drawCircle(w * 0.13f, y, 3.5f, paint)
-            canvas.drawCircle(w * 0.91f, y, 3.5f, paint)
-            paint.color = Color.WHITE
-            paint.alpha = 225
-            paint.textSize = 12f
+            canvas.drawCircle(ax, ay, 3.5f, paint)
+            canvas.drawCircle(bx, by, 3.5f, paint)
+            paint.color = Color.WHITE; paint.textSize = 10f; paint.alpha = 235
             paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            canvas.drawText(notes[i], w * 0.035f, y + 4f, paint)
+            val mx = (ax + bx) / 2f; val my = (ay + by) / 2f
+            canvas.drawText(line.label, mx + 5f, my - 7f, paint)
         }
 
-        // Pluck ripples.
-        pulses.forEach { pulse ->
-            val age = (now - pulse.time).toFloat() / 480f
-            val radius = 8f + age * 48f
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 2.5f * (1f - age)
-            paint.color = colors[pulse.stringIndex]
-            paint.alpha = (255 * (1f - age)).toInt()
-            canvas.drawCircle(pulse.x * w, lineY(pulse.stringIndex) * h, radius, paint)
-        }
-
-        // Hand fingertip markers.
-        previous.values.forEachIndexed { index, p ->
-            paint.style = Paint.Style.FILL
-            paint.color = if (p.pinched) Color.WHITE else Color.rgb(65, 225, 255)
-            paint.alpha = 235
-            canvas.drawCircle(p.x * w, p.y * h, if (p.pinched) 8f else 5f, paint)
-            if (p.pinched) {
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = 2f
-                paint.color = Color.WHITE
-                canvas.drawCircle(p.x * w, p.y * h, 16f, paint)
+        // Live drawing previews for either hand.
+        hands.values.forEachIndexed { i, hand ->
+            val start = hand.anchor
+            val end = hand.tip
+            if (hand.pinching && start != null && end != null) {
+                val color = palette[i % palette.size]
+                paint.style = Paint.Style.STROKE; paint.strokeCap = Paint.Cap.ROUND
+                paint.color = color; paint.alpha = 35; paint.strokeWidth = 20f
+                canvas.drawLine(start.x * w, start.y * h, end.x * w, end.y * h, paint)
+                paint.alpha = 245; paint.strokeWidth = 2.5f
+                canvas.drawLine(start.x * w, start.y * h, end.x * w, end.y * h, paint)
+            }
+            val tip = hand.tip
+            if (tip != null) {
+                paint.style = Paint.Style.FILL
+                paint.color = if (hand.pinching) Color.WHITE else Color.rgb(76, 229, 255)
+                paint.alpha = 245
+                canvas.drawCircle(tip.x * w, tip.y * h, if (hand.pinching) 7f else 5f, paint)
+                if (hand.pinching) {
+                    paint.style = Paint.Style.STROKE; paint.strokeWidth = 2f
+                    canvas.drawCircle(tip.x * w, tip.y * h, 14f, paint)
+                }
             }
         }
 
-        paint.style = Paint.Style.FILL
-        paint.color = Color.WHITE
-        paint.alpha = 235
-        paint.textSize = 11f
-        paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        canvas.drawText(status, 22f, h - 66f, paint)
-        paint.color = Color.rgb(65, 225, 255)
-        paint.alpha = 200
-        paint.textSize = 9f
-        canvas.drawText("8 AIR STRINGS  /  PINCH AND STRUM", 22f, h - 49f, paint)
+        sparks.forEach { spark ->
+            val age = (now - spark.time).toFloat() / 420f
+            paint.style = Paint.Style.STROKE; paint.color = spark.color
+            paint.alpha = (255 * (1f - age)).toInt()
+            paint.strokeWidth = 2.5f * (1f - age)
+            canvas.drawCircle(spark.x * w, spark.y * h, 8f + age * 38f, paint)
+        }
+
+        paint.style = Paint.Style.FILL; paint.color = Color.WHITE; paint.alpha = 235
+        paint.textSize = 11f; paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        canvas.drawText(status, 18f, h - 65f, paint)
+        paint.color = Color.rgb(76, 229, 255); paint.alpha = 210; paint.textSize = 9f
+        canvas.drawText("PINCH + DRAG TO CREATE  /  TOUCH TO PLUCK", 18f, h - 48f, paint)
         postInvalidateDelayed(32L)
     }
 }
@@ -264,15 +304,15 @@ private class PianoOverlay(context: android.content.Context) : View(context) {
 private object PianoAudio {
     fun play(frequency: Double) {
         val rate = 44100
-        val count = (rate * 0.42).toInt()
+        val count = (rate * 0.55).toInt()
         val samples = ShortArray(count)
         for (i in samples.indices) {
             val t = i.toDouble() / rate
-            val envelope = exp(-t * 6.5) * (1.0 - exp(-t * 85.0))
+            val envelope = exp(-t * 5.0) * (1.0 - exp(-t * 75.0))
             val wave = sin(2.0 * Math.PI * frequency * t) +
-                0.28 * sin(4.0 * Math.PI * frequency * t) +
-                0.10 * sin(6.0 * Math.PI * frequency * t)
-            samples[i] = (wave * envelope * 10500.0).toInt().coerceIn(-32768, 32767).toShort()
+                0.25 * sin(4.0 * Math.PI * frequency * t) +
+                0.08 * sin(6.0 * Math.PI * frequency * t)
+            samples[i] = (wave * envelope * 10000.0).toInt().coerceIn(-32768, 32767).toShort()
         }
         try {
             val track = AudioTrack.Builder()
