@@ -146,6 +146,7 @@ private data class AirString(val points: MutableList<PointF>, val color: Int, va
 }
 
 private class StringOverlay(context: android.content.Context) : View(context) {
+    private val audioExecutor = Executors.newCachedThreadPool()
     private val strings = mutableListOf<AirString>()
     private val drawingByHand = mutableMapOf<Int, AirString>()
     private val previousTips = mutableMapOf<Int, PointF>()
@@ -224,7 +225,7 @@ private class StringOverlay(context: android.content.Context) : View(context) {
     private fun playPitch(length:Float) {
         val normalized=(length*1.8f).coerceIn(0.08f,1f)
         val frequency=880.0*2.0.pow(-normalized.toDouble()*2.0)
-        PianoAudio.play(frequency)
+        audioExecutor.execute { PianoAudio.play(frequency) }
     }
 
     override fun onDraw(canvas:Canvas) {
